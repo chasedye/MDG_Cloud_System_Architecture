@@ -47,6 +47,18 @@ resource "aws_s3_bucket_versioning" "upload-s3-bucket" {
   }
 }
 
+resource "aws_s3_bucket_cors_configuration" "upload-cors-config" {
+  bucket = aws_s3_bucket.upload-s3-bucket.id
+
+  cors_rule {
+    allowed_headers = ["*"]
+    allowed_methods = ["PUT"]
+    allowed_origins = ["http://localhost:5173","https://${var.mdg-domain-name}.com"]
+    expose_headers  = ["ETag"]
+    max_age_seconds = 3000
+  }
+}
+
 resource "aws_s3_bucket_notification" "upload_notification" {
   bucket = aws_s3_bucket.upload-s3-bucket.id
 
@@ -57,12 +69,6 @@ resource "aws_s3_bucket_notification" "upload_notification" {
 
   depends_on = [ aws_lambda_permission.allow-init-lambda-from-upload-bucket ]
 }
-
-resource "aws_s3_bucket_notification" "upload_notification" {
-  bucket = aws_s3_bucket.upload-s3-bucket.id
-
-
-
 
 resource "aws_s3_bucket" "processed-s3-bucket" {
     bucket = "${var.mdg-s3-processed}"
@@ -122,18 +128,6 @@ resource "aws_lambda_permission" "allow-gateway-upload-lambda" {
   source_arn    = "${aws_api_gateway_rest_api.api.execution_arn}/*/*"
 }
 
-resource "aws_api_gateway_deployment" "upload-deployment" {
-  depends_on  = [aws_api_gateway_integration.upload-integration]
-  rest_api_id = aws_api_gateway_rest_api.api.id
-}
-
-resource "aws_api_gateway_stage" "upload-stage" {
-  deployment_id = aws_api_gateway_deployment.upload-deployment.id
-  rest_api_id   = aws_api_gateway_rest_api.api.id
-  stage_name    = "${var.prefix}-upload-stage"
-}
-
-
 # Signed stream video url
 resource "aws_api_gateway_resource" "stream-resource" {
     rest_api_id = aws_api_gateway_rest_api.api.id
@@ -165,16 +159,34 @@ resource "aws_lambda_permission" "allow-gateway-stream-lambda" {
   source_arn    = "${aws_api_gateway_rest_api.api.execution_arn}/*/*"
 }
 
-resource "aws_api_gateway_deployment" "stream-deployment" {
-  depends_on  = [aws_api_gateway_integration.stream-integration]
+# API Deployment
+resource "aws_api_gateway_deployment" "deployment" {
+  depends_on  = [aws_api_gateway_integration.upload-integration]
   rest_api_id = aws_api_gateway_rest_api.api.id
+   
+   
+  triggers = {
+    redeployment = sha1(jsonencode([
+      aws_api_gateway_resource.upload-resource.id,
+      aws_api_gateway_method.upload-method.id,
+      aws_api_gateway_integration.upload-integration.id,
+      aws_api_gateway_resource.stream-resource.id,
+      aws_api_gateway_method.stream-method.id,
+      aws_api_gateway_integration.stream-integration.id
+    ]))
+  }
+  lifecycle {
+    create_before_destroy = true
+  }
 }
 
-resource "aws_api_gateway_stage" "stream-stage" {
-  deployment_id = aws_api_gateway_deployment.stream-deployment.id
+resource "aws_api_gateway_stage" "stage" {
+  deployment_id = aws_api_gateway_deployment.deployment.id
   rest_api_id   = aws_api_gateway_rest_api.api.id
-  stage_name    = "${var.prefix}-stream-stage"
+  stage_name    = "${var.prefix}-stage"
+
 }
+
 
 output "api_url" {
   description = "The URL of the API Gateway REST API"
@@ -295,7 +307,14 @@ resource "aws_lambda_function" "gen-signed-upload-lambda" {
   timeout       = 30
   environment {
     variables = {
-      DestinationBucket = aws_s3_bucket.upload-s3-bucket.bucket
+      DEST_BUCKET = aws_s3_bucket.upload-s3-bucket.bucket
+      LAMBDA_REGION  = "${var.region}" 
+      ALLOWED_ORIGINS = join(",", [
+        "https://${var.mdg-domain-name}.com",
+        "https://www.${var.mdg-domain-name}.com",
+        "http://localhost:5173",
+      ])
+      ALLOWED_METHODS = "POST,OPTIONS"
     }
   }
 }
@@ -309,7 +328,14 @@ resource "aws_lambda_function" "gen-signed-stream-lambda" {
   handler = "sample.lambda_handler"
   environment {
      variables = {
+      LAMBDA_REGION  = "${var.region}" 
       BUCKET_NAME = aws_s3_bucket.processed-s3-bucket.bucket
+      ALLOWED_ORIGINS = join(",", [
+        "https://${var.mdg-domain-name}.com",
+        "https://www.${var.mdg-domain-name}.com",
+        "http://localhost:5173",
+    ])
+      ALLOWED_METHODS = "GET,OPTIONS"
     }
   }
 }
