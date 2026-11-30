@@ -165,7 +165,7 @@ resource "aws_db_subnet_group" "rds-subnet-group" {
 # Security
 
 resource "aws_security_group" "rdssecuritygroup" {
-name        = "rds_security_group"
+  name        = "rds_security_group"
   description = "Allow inbound traffic only for MYSQL and all outbound traffic"
   vpc_id      = aws_vpc.vpc.id
 
@@ -313,7 +313,7 @@ resource "aws_iam_role" "signed-upload-lambda-role" {
   })
 }
 
-resource "aws_iam_role_policy" "signed_upload_lambda_policy" {
+resource "aws_iam_role_policy" "signed-upload-lambda-policy" {
   name   = "${var.prefix}-signed-upload-lambda-policy"
   role   = aws_iam_role.signed-upload-lambda-role.id
   policy = jsonencode({
@@ -343,9 +343,9 @@ resource "aws_iam_role_policy" "signed_upload_lambda_policy" {
   })
 }
 
-# Stream Video Lambda
-resource "aws_iam_role" "signed-stream-lambda-role" {
-  name = "${var.prefix}-signed-stream-lambda-role"
+# JWT Lambda
+resource "aws_iam_role" "jwt-lambda-role" {
+  name = "${var.prefix}-jwt-lambda-role"
   assume_role_policy = jsonencode({
     Version = "2012-10-17",
     Statement = [
@@ -360,39 +360,56 @@ resource "aws_iam_role" "signed-stream-lambda-role" {
   })
 }
 
-
-resource "aws_iam_role_policy" "signed-stream-lambda-policy" {
-  name   = "${var.prefix}-signed-stream-lambda-policy"
-  role   = aws_iam_role.signed-stream-lambda-role.id
-  policy = jsonencode({
+# Read-Only DB Lambda Roles 
+resource "aws_iam_role" "read-db-lambda-role" {
+  name = "${var.prefix}-r-db-lambda-role"
+  assume_role_policy = jsonencode({
     Version = "2012-10-17",
     Statement = [
       {
         Effect = "Allow",
-        Action = [
-          "logs:CreateLogGroup",
-          "logs:CreateLogStream",
-          "logs:PutLogEvents"
-        ],
-        Resource = "*"
-      },
-      {
-        Effect = "Allow",
-        Action = [
-          #"s3:PutObject", probably dont need
-          "s3:GetObject",
-          "s3:ListBucket"
-        ],
-        Resource = [
-          aws_s3_bucket.processed-s3-bucket.arn,
-          "${aws_s3_bucket.processed-s3-bucket.arn}/*"
-        ]
+        Principal = {
+          Service = "lambda.amazonaws.com"
+        },
+        Action = "sts:AssumeRole"
       }
     ]
   })
 }
 
+# Read-Write DB Lambda Role
+resource "aws_iam_role" "read-write-db-lambda-role" {
+  name = "${var.prefix}-rw-db-lambda-role"
+  assume_role_policy = jsonencode({
+    Version = "2012-10-17",
+    Statement = [
+      {
+        Effect = "Allow",
+        Principal = {
+          Service = "lambda.amazonaws.com"
+        },
+        Action = "sts:AssumeRole"
+      }
+    ]
+  })
+}
 
+# Search Videos Lambda
+resource "aws_iam_role" "search-lambda-role" {
+  name = "${var.prefix}-search-videos-lambda-role"
+  assume_role_policy = jsonencode({
+    Version = "2012-10-17",
+    Statement = [
+      {
+        Effect = "Allow",
+        Principal = {
+          Service = "lambda.amazonaws.com"
+        },
+        Action = "sts:AssumeRole"
+      }
+    ]
+  })
+}
 
 ############################################################
 #     Lambda
@@ -408,6 +425,89 @@ resource "aws_lambda_function" "gen-signed-upload-lambda" {
   environment {
     variables = {
       DEST_BUCKET = aws_s3_bucket.upload-s3-bucket.bucket
+      LAMBDA_REGION  = "${var.region}" 
+      ALLOWED_ORIGINS = join(",", [
+        "https://${var.mdg-domain-name}.com",
+        "https://www.${var.mdg-domain-name}.com",
+        "http://localhost:5173",
+      ])
+      ALLOWED_METHODS = "POST,OPTIONS"
+    }
+  }
+}
+
+resource "aws_lambda_function" "jwt-lambda" {
+  function_name = "${var.prefix}-jwt"
+  filename = "Lambda/sample.zip"
+  role          = aws_iam_role.signed-upload-lambda-role.arn
+  runtime = "python3.13"
+  handler = "sample.lambda_handler"
+  memory_size   = 1024
+  timeout       = 30
+  environment {
+    variables = {
+      LAMBDA_REGION  = "${var.region}" 
+      ALLOWED_ORIGINS = join(",", [
+        "https://${var.mdg-domain-name}.com",
+        "https://www.${var.mdg-domain-name}.com",
+        "http://localhost:5173",
+      ])
+      ALLOWED_METHODS = "POST,OPTIONS"
+    }
+  }
+}
+
+resource "aws_lambda_function" "login-lambda" {
+  function_name = "${var.prefix}-login"
+  filename = "Lambda/sample.zip"
+  role          = aws_iam_role.signed-upload-lambda-role.arn
+  runtime = "python3.13"
+  handler = "sample.lambda_handler"
+  memory_size   = 1024
+  timeout       = 30
+  environment {
+    variables = {
+      LAMBDA_REGION  = "${var.region}" 
+      ALLOWED_ORIGINS = join(",", [
+        "https://${var.mdg-domain-name}.com",
+        "https://www.${var.mdg-domain-name}.com",
+        "http://localhost:5173",
+      ])
+      ALLOWED_METHODS = "POST,OPTIONS"
+    }
+  }
+}
+
+resource "aws_lambda_function" "sign-up-lambda" {
+  function_name = "${var.prefix}-sign-up"
+  filename = "Lambda/sample.zip"
+  role          = aws_iam_role.signed-upload-lambda-role.arn
+  runtime = "python3.13"
+  handler = "sample.lambda_handler"
+  memory_size   = 1024
+  timeout       = 30
+  environment {
+    variables = {
+      ALLOWED_ORIGINS = join(",", [
+        "https://${var.mdg-domain-name}.com",
+        "https://www.${var.mdg-domain-name}.com",
+        "http://localhost:5173",
+      ])
+      ALLOWED_METHODS = "POST,OPTIONS"
+    }
+  }
+}
+
+resource "aws_lambda_function" "search-videos-lambda" {
+  function_name = "${var.prefix}-search-videos"
+  filename = "Lambda/sample.zip"
+  role          = aws_iam_role.signed-upload-lambda-role.arn
+  runtime = "python3.13"
+  handler = "sample.lambda_handler"
+  memory_size   = 1024
+  timeout       = 30
+  environment {
+    variables = {
       LAMBDA_REGION  = "${var.region}" 
       ALLOWED_ORIGINS = join(",", [
         "https://${var.mdg-domain-name}.com",
