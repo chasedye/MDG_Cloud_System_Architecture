@@ -88,3 +88,79 @@ variable "media-convert-description" {
     type = string
     default = "Media Convert Queue for mdg video processing"
 }
+
+##################################
+# VPC
+
+variable "cidr" {
+    type = string
+    default = "172.20.0.0/24"
+}
+
+variable "public-subnet-cidrs" {
+    type = list(string)
+    default = ["172.20.0.0/26", "172.20.0.64/26"]
+}
+
+variable "private-subnet-cidrs" {
+    type = list(string)
+    default = ["172.20.0.128/26", "172.20.0.196/26"]
+}
+
+variable "azs" {
+    type = list(string)
+    default = ["us-east-1a", "us-east-1b"]
+}
+
+##################################
+# RDS
+
+variable db_instance {
+    type = string
+    default = "db.t4g.micro"
+}
+
+variable db_name { 
+    type = string
+    default = "mdg-postgres"
+}
+
+variable db_storage {
+    type = number
+    default = 20
+}
+
+variable db_engine {
+    type = string
+    default = "postgres"
+}
+
+variable db_version {
+    type = string
+    default = "14"
+}
+
+variable db_user {
+    type = string
+    default = "postgres_admin"
+}
+variable backup-retention-period {
+    type = number
+    default = 7
+}
+
+variable backup-window {
+    type = string
+    default = "05:00-06:00"       #   UTC; 12am-1am EST
+}
+
+variable maintenance-window {
+    type = string
+    default = "sun:07:00-sun:08:00"   #   UTC; 2am-3am EST
+}
+
+variable multi-az {
+    type = bool
+    default = false
+}
+

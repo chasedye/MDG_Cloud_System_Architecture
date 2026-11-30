@@ -98,6 +98,132 @@ resource "aws_s3_bucket_cors_configuration" "cors-config" {
 }
 
 #################################################
+#   VPC
+
+resource "aws_vpc" "vpc" {
+  tags = {
+    Name = "${var.prefix}-vpc"
+  }
+  enable_dns_hostnames = true
+  enable_dns_support   = true
+  cidr_block = var.cidr
+
+}
+
+# Subnet
+
+resource "aws_subnet" "private" {
+  count = length(var.private-subnet-cidrs)
+  vpc_id = aws_vpc.vpc.id
+  cidr_block = cidrsubnet(aws_vpc.vpc.cidr_block, 2, count.index * 2)
+  availability_zone = element(var.azs, count.index)
+
+  tags = {
+    Name = "Private-Subnet-${count.index}"
+  }
+}
+
+resource "aws_subnet" "public" {
+  count = length(var.public-subnet-cidrs)
+  vpc_id = aws_vpc.vpc.id
+  cidr_block = cidrsubnet(aws_vpc.vpc.cidr_block, 2, 1 + count.index * 2)
+  availability_zone = element(var.azs, count.index)
+
+  tags = {
+    Name = "Public-Subnet-${count.index}"
+  }
+}
+
+# Routing
+
+resource "aws_route_table" "route-table" {
+  vpc_id = aws_vpc.vpc.id
+
+  # RDS will not connect to internet, so no need to have 
+  # routing for outgoing
+  tags = {
+    Name = "rds-priv-rt"
+  }
+}
+
+# Make an association for all private subnets
+resource "aws_route_table_association" "rt" {
+    count = length(var.private-subnet-cidrs)
+    subnet_id = aws_subnet.private[count.index].id
+    route_table_id = aws_route_table.route-table.id
+}
+
+resource "aws_db_subnet_group" "rds-subnet-group" {
+  name = "${var.prefix}-rds-subnet-group"
+  subnet_ids = [aws_subnet.private[0].id, aws_subnet.private[1].id]
+
+  tags = {
+    Name = "Private RDS Subnet Group"
+  }
+}
+
+# Security
+
+resource "aws_security_group" "rdssecuritygroup" {
+name        = "rds_security_group"
+  description = "Allow inbound traffic only for MYSQL and all outbound traffic"
+  vpc_id      = aws_vpc.vpc.id
+
+  
+  ingress {
+    description = "Allow Postgres"
+    from_port = 5432
+    to_port = 5432
+    protocol = "tcp"
+    cidr_blocks = ["0.0.0.0/0"]
+  }
+
+  egress {
+    description = "Allow all outbound traffic"
+    from_port = 0
+    to_port = 0
+    protocol = "-1"
+    cidr_blocks  = ["0.0.0.0/0"]
+  }
+
+  tags = {
+    Name = "allow postgress"
+  }
+  depends_on = [ aws_vpc.vpc ]
+}
+
+#################################################
+#   RDS
+
+# Set to true to set tables 
+resource "aws_db_instance" "postgres" {
+  allocated_storage      = var.db_storage
+  identifier             = var.db_name
+  db_subnet_group_name   = aws_db_subnet_group.rds-subnet-group.id
+  engine                 = var.db_engine
+  engine_version         = var.db_version
+  instance_class         = var.db_instance
+  username               = var.db_user
+  manage_master_user_password = true
+  vpc_security_group_ids = [aws_security_group.rdssecuritygroup.id]
+  multi_az = var.multi-az
+
+  backup_retention_period = var.backup-retention-period
+  backup_window = var.backup-window
+  maintenance_window = var.maintenance-window
+  publicly_accessible    = false
+  skip_final_snapshot    = true
+  depends_on = [ 
+    aws_security_group.rdssecuritygroup,
+    aws_vpc.vpc
+   ]
+}
+
+locals {
+  rds_secret_arn = aws_db_instance.postgres.master_user_secret[0].secret_arn
+}
+
+#################################################
 #   API Gateway
 
 resource "aws_api_gateway_rest_api" "api" {
