@@ -77,6 +77,14 @@ resource "aws_s3_bucket" "processed-s3-bucket" {
     }
 }
 
+resource "aws_s3_bucket_public_access_block" "processed-s3-bucket" {
+  bucket                  = aws_s3_bucket.processed-s3-bucket.id
+  block_public_acls       = true
+  block_public_policy     = true
+  ignore_public_acls      = true
+  restrict_public_buckets = true
+}
+
 resource "aws_s3_bucket_cors_configuration" "cors-config" {
   bucket = aws_s3_bucket.processed-s3-bucket.id
 
@@ -377,8 +385,42 @@ resource "aws_s3_bucket_policy" "fe-s3-policy-cf" {
   policy = data.aws_iam_policy_document.origin-bucket-policy.json
 }
 
+
+data "aws_iam_policy_document" "processed-origin-bucket-policy" {
+  statement {
+    sid    = "AllowCloudFrontReadHLS"
+    effect = "Allow"
+
+    principals {
+      type        = "Service"
+      identifiers = ["cloudfront.amazonaws.com"]
+    }
+
+    actions = [
+      "s3:GetObject"
+    ]
+
+    resources = [
+      "${aws_s3_bucket.processed-s3-bucket.arn}/*",
+    ]
+
+    condition {
+      test     = "StringEquals"
+      variable = "AWS:SourceArn"
+      values   = [aws_cloudfront_distribution.mdg-s3-dist.arn]
+    }
+  }
+}
+
+resource "aws_s3_bucket_policy" "processed-s3-policy-cf" {
+  bucket = aws_s3_bucket.processed-s3-bucket.id
+  policy = data.aws_iam_policy_document.processed-origin-bucket-policy.json
+}
+
+
 locals {
   s3-origin-id  = "mdg_s3_origin"
+  video-origin-id = "mdg_video_origin"
 }
 
 resource "aws_acm_certificate" "cert" {
@@ -422,11 +464,35 @@ resource "aws_cloudfront_origin_access_control" "default" {
   signing_protocol                    = "sigv4"
 }
 
+data "aws_cloudfront_cache_policy" "caching-optimized" {
+  name = "Managed-CachingOptimized"
+}
+
 resource "aws_cloudfront_distribution" "mdg-s3-dist" {
+  # Front End Bucket
   origin {
     domain_name                 = aws_s3_bucket.frontend-s3-bucket.bucket_regional_domain_name
     origin_access_control_id    = aws_cloudfront_origin_access_control.default.id
     origin_id                   = local.s3-origin-id
+  }
+
+  # Processed Video Bucket
+  origin {
+    domain_name                 = aws_s3_bucket.processed-s3-bucket.bucket_regional_domain_name
+    origin_access_control_id    = aws_cloudfront_origin_access_control.default.id
+    origin_id                   = local.video-origin-id
+  }
+
+  # Route to processed bucket 
+  ordered_cache_behavior {
+    path_pattern           = "/*"
+    target_origin_id       = local.video-origin-id
+    allowed_methods        = ["GET", "HEAD", "OPTIONS"]
+    cached_methods         = ["GET", "HEAD"]
+    viewer_protocol_policy = "redirect-to-https"
+    compress               = true
+    cache_policy_id        = data.aws_cloudfront_cache_policy.caching-optimized.id
+    response_headers_policy_id = aws_cloudfront_response_headers_policy.video-cors.id
   }
 
   enabled             = true
@@ -469,6 +535,27 @@ resource "aws_cloudfront_distribution" "mdg-s3-dist" {
     acm_certificate_arn = aws_acm_certificate_validation.cert-validation.certificate_arn
     ssl_support_method  = "sni-only"
     minimum_protocol_version = "${var.minTLS}"
+  }
+}
+
+
+## Purely for testing locally
+resource "aws_cloudfront_response_headers_policy" "video-cors" {
+  name = "${var.prefix}-video-cors"
+
+  cors_config {
+    access_control_allow_credentials = false
+    origin_override                  = true
+
+    access_control_allow_headers {
+      items = ["*"]
+    }
+    access_control_allow_methods {
+      items = ["GET", "HEAD", "OPTIONS"]
+    }
+    access_control_allow_origins {
+      items = ["http://localhost:5173", "https://${var.mdg-domain-name}.com"]
+    }
   }
 }
 
