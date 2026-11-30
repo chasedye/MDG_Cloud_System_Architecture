@@ -136,37 +136,6 @@ resource "aws_lambda_permission" "allow-gateway-upload-lambda" {
   source_arn    = "${aws_api_gateway_rest_api.api.execution_arn}/*/*"
 }
 
-# Signed stream video url
-resource "aws_api_gateway_resource" "stream-resource" {
-    rest_api_id = aws_api_gateway_rest_api.api.id
-    parent_id = aws_api_gateway_rest_api.api.root_resource_id
-    path_part = "stream"
-}
-
-resource "aws_api_gateway_method" "stream-method" {
-  rest_api_id = aws_api_gateway_rest_api.api.id
-  resource_id = aws_api_gateway_resource.stream-resource.id
-  http_method = "GET"
-  authorization = "NONE"
-}
-
-resource "aws_api_gateway_integration" "stream-integration" {
-  rest_api_id             = aws_api_gateway_rest_api.api.id
-  resource_id             = aws_api_gateway_resource.stream-resource.id
-  http_method             = aws_api_gateway_method.stream-method.http_method
-  integration_http_method = "POST"
-  type                    = "AWS_PROXY"
-  uri                     = "arn:aws:apigateway:${var.region}:lambda:path/2015-03-31/functions/${aws_lambda_function.gen-signed-stream-lambda.arn}/invocations"
-}
-
-resource "aws_lambda_permission" "allow-gateway-stream-lambda" {
-  statement_id  = "${lower(var.prefix)}-allow-api-gateway-invoke-stream-lambda"
-  action        = "lambda:InvokeFunction"
-  function_name = aws_lambda_function.gen-signed-stream-lambda.function_name
-  principal     = "apigateway.amazonaws.com"
-  source_arn    = "${aws_api_gateway_rest_api.api.execution_arn}/*/*"
-}
-
 # API Deployment
 resource "aws_api_gateway_deployment" "deployment" {
   depends_on  = [aws_api_gateway_integration.upload-integration]
@@ -177,10 +146,7 @@ resource "aws_api_gateway_deployment" "deployment" {
     redeployment = sha1(jsonencode([
       aws_api_gateway_resource.upload-resource.id,
       aws_api_gateway_method.upload-method.id,
-      aws_api_gateway_integration.upload-integration.id,
-      aws_api_gateway_resource.stream-resource.id,
-      aws_api_gateway_method.stream-method.id,
-      aws_api_gateway_integration.stream-integration.id
+      aws_api_gateway_integration.upload-integration.id
     ]))
   }
   lifecycle {
@@ -326,28 +292,6 @@ resource "aws_lambda_function" "gen-signed-upload-lambda" {
     }
   }
 }
-
-
-resource "aws_lambda_function" "gen-signed-stream-lambda" {
-  function_name = "${var.prefix}-gen-signed-stream-lambda"
-  filename = "Lambda/sample.zip"
-  role          = "${aws_iam_role.signed-stream-lambda-role.arn}"
-  runtime = "python3.13"
-  handler = "sample.lambda_handler"
-  environment {
-     variables = {
-      LAMBDA_REGION  = "${var.region}" 
-      BUCKET_NAME = aws_s3_bucket.processed-s3-bucket.bucket
-      ALLOWED_ORIGINS = join(",", [
-        "https://${var.mdg-domain-name}.com",
-        "https://www.${var.mdg-domain-name}.com",
-        "http://localhost:5173",
-    ])
-      ALLOWED_METHODS = "GET,OPTIONS"
-    }
-  }
-}
-
 
 
 #################################################
