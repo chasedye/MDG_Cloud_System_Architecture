@@ -164,6 +164,28 @@ resource "aws_db_subnet_group" "rds-subnet-group" {
 
 # Security
 
+resource "aws_security_group" "lambda-security-group" {
+  vpc_id = aws_vpc.vpc.id
+
+  ingress {
+    protocol  = -1
+    self      = true
+    from_port = 0
+    to_port   = 0
+  }
+
+  egress {
+    from_port   = 80
+    to_port     = 5432
+    protocol    = "tcp"
+    cidr_blocks = ["0.0.0.0/0"]
+  }
+
+  tags = {
+    Name = "${var.prefix}-lambda-security-group"
+  }
+}
+
 resource "aws_security_group" "rdssecuritygroup" {
   name        = "rds_security_group"
   description = "Allow inbound traffic only for MYSQL and all outbound traffic"
@@ -175,7 +197,7 @@ resource "aws_security_group" "rdssecuritygroup" {
     from_port = 5432
     to_port = 5432
     protocol = "tcp"
-    cidr_blocks = ["0.0.0.0/0"]
+    security_groups = [aws_security_group.lambda-security-group.id]
   }
 
   egress {
@@ -207,6 +229,7 @@ resource "aws_db_instance" "postgres" {
   manage_master_user_password = true
   vpc_security_group_ids = [aws_security_group.rdssecuritygroup.id]
   multi_az = var.multi-az
+  iam_database_authentication_enabled = true
 
   backup_retention_period = var.backup-retention-period
   backup_window = var.backup-window
@@ -343,9 +366,9 @@ resource "aws_iam_role_policy" "signed-upload-lambda-policy" {
   })
 }
 
-# JWT Lambda
-resource "aws_iam_role" "jwt-lambda-role" {
-  name = "${var.prefix}-jwt-lambda-role"
+# Read-Only DB Lambda Roles 
+resource "aws_iam_role" "lambda-db-role" {
+  name = "${var.prefix}-lambda-db-role"
   assume_role_policy = jsonencode({
     Version = "2012-10-17",
     Statement = [
@@ -360,25 +383,31 @@ resource "aws_iam_role" "jwt-lambda-role" {
   })
 }
 
-# Read-Only DB Lambda Roles 
-resource "aws_iam_role" "read-db-lambda-role" {
-  name = "${var.prefix}-r-db-lambda-role"
-  assume_role_policy = jsonencode({
-    Version = "2012-10-17",
-    Statement = [
-      {
-        Effect = "Allow",
-        Principal = {
-          Service = "lambda.amazonaws.com"
-        },
-        Action = "sts:AssumeRole"
-      }
-    ]
+# Attaches existing aws policy
+resource "aws_iam_role_policy_attachment" "lambdavpc" {
+  role = aws_iam_role.lambda-db-role.name
+  policy_arn = "arn:aws:iam::aws:policy/service-role/AWSLambdaVPCAccessExecutionRole"
+}
+
+data "aws_caller_identity" "current" {}
+
+# IAM database authentication
+resource "aws_iam_role_policy" "db_connect" {
+  name = "${var.prefix}-db-connect"
+  role = aws_iam_role.lambda-db-role.id
+
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect   = "Allow"
+      Action   = "rds-db:connect"
+      Resource = "arn:aws:rds-db:${var.region}:${data.aws_caller_identity.current.account_id}:dbuser:${aws_db_instance.postgres.resource_id}/${var.db_user}"
+    }]
   })
 }
 
 # Read-Write DB Lambda Role
-resource "aws_iam_role" "read-write-db-lambda-role" {
+resource "aws_iam_role" "basic-lambda" {
   name = "${var.prefix}-rw-db-lambda-role"
   assume_role_policy = jsonencode({
     Version = "2012-10-17",
@@ -394,22 +423,8 @@ resource "aws_iam_role" "read-write-db-lambda-role" {
   })
 }
 
-# Search Videos Lambda
-resource "aws_iam_role" "search-lambda-role" {
-  name = "${var.prefix}-search-videos-lambda-role"
-  assume_role_policy = jsonencode({
-    Version = "2012-10-17",
-    Statement = [
-      {
-        Effect = "Allow",
-        Principal = {
-          Service = "lambda.amazonaws.com"
-        },
-        Action = "sts:AssumeRole"
-      }
-    ]
-  })
-}
+
+
 
 ############################################################
 #     Lambda
@@ -439,7 +454,7 @@ resource "aws_lambda_function" "gen-signed-upload-lambda" {
 resource "aws_lambda_function" "jwt-lambda" {
   function_name = "${var.prefix}-jwt"
   filename = "Lambda/sample.zip"
-  role          = aws_iam_role.signed-upload-lambda-role.arn
+  role          = aws_iam_role.basic-lambda.arn
   runtime = "python3.13"
   handler = "sample.lambda_handler"
   memory_size   = 1024
@@ -460,7 +475,7 @@ resource "aws_lambda_function" "jwt-lambda" {
 resource "aws_lambda_function" "login-lambda" {
   function_name = "${var.prefix}-login"
   filename = "Lambda/sample.zip"
-  role          = aws_iam_role.signed-upload-lambda-role.arn
+  role          = aws_iam_role.lambda-db-role.arn
   runtime = "python3.13"
   handler = "sample.lambda_handler"
   memory_size   = 1024
@@ -475,13 +490,18 @@ resource "aws_lambda_function" "login-lambda" {
       ])
       ALLOWED_METHODS = "POST,OPTIONS"
     }
+  }
+
+  vpc_config {
+    subnet_ids = [aws_subnet.private[0].id, aws_subnet.private[1].id]
+    security_group_ids = [aws_security_group.lambda-security-group.id]
   }
 }
 
 resource "aws_lambda_function" "sign-up-lambda" {
   function_name = "${var.prefix}-sign-up"
   filename = "Lambda/sample.zip"
-  role          = aws_iam_role.signed-upload-lambda-role.arn
+  role          = aws_iam_role.lambda-db-role.arn
   runtime = "python3.13"
   handler = "sample.lambda_handler"
   memory_size   = 1024
@@ -496,12 +516,17 @@ resource "aws_lambda_function" "sign-up-lambda" {
       ALLOWED_METHODS = "POST,OPTIONS"
     }
   }
+
+   vpc_config {
+    subnet_ids = [aws_subnet.private[0].id, aws_subnet.private[1].id]
+    security_group_ids = [aws_security_group.lambda-security-group.id]
+  }
 }
 
 resource "aws_lambda_function" "search-videos-lambda" {
   function_name = "${var.prefix}-search-videos"
   filename = "Lambda/sample.zip"
-  role          = aws_iam_role.signed-upload-lambda-role.arn
+  role          = aws_iam_role.lambda-db-role.arn
   runtime = "python3.13"
   handler = "sample.lambda_handler"
   memory_size   = 1024
@@ -516,6 +541,10 @@ resource "aws_lambda_function" "search-videos-lambda" {
       ])
       ALLOWED_METHODS = "POST,OPTIONS"
     }
+  }
+   vpc_config {
+    subnet_ids = [aws_subnet.private[0].id, aws_subnet.private[1].id]
+    security_group_ids = [aws_security_group.lambda-security-group.id]
   }
 }
 
