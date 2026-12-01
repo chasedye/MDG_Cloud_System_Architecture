@@ -482,6 +482,10 @@ resource "aws_lambda_function" "login-lambda" {
   timeout       = 30
   environment {
     variables = {
+      DB_HOST = "${aws_db_instance.postgres.endpoint}"
+      DB_PORT = 5432
+      DB_NAME = "${aws_db_instance.postgres.db_name}"
+      DB_USER = "${aws_db_instance.postgres.username}"
       LAMBDA_REGION  = "${var.region}" 
       ALLOWED_ORIGINS = join(",", [
         "https://${var.mdg-domain-name}.com",
@@ -508,6 +512,10 @@ resource "aws_lambda_function" "sign-up-lambda" {
   timeout       = 30
   environment {
     variables = {
+      DB_HOST = "${aws_db_instance.postgres.endpoint}"
+      DB_PORT = 5432
+      DB_NAME = "${aws_db_instance.postgres.db_name}"
+      DB_USER = "${aws_db_instance.postgres.username}"
       ALLOWED_ORIGINS = join(",", [
         "https://${var.mdg-domain-name}.com",
         "https://www.${var.mdg-domain-name}.com",
@@ -533,6 +541,10 @@ resource "aws_lambda_function" "search-videos-lambda" {
   timeout       = 30
   environment {
     variables = {
+      DB_HOST = "${aws_db_instance.postgres.endpoint}"
+      DB_PORT = 5432
+      DB_NAME = "${aws_db_instance.postgres.db_name}"
+      DB_USER = "${aws_db_instance.postgres.username}"
       LAMBDA_REGION  = "${var.region}" 
       ALLOWED_ORIGINS = join(",", [
         "https://${var.mdg-domain-name}.com",
