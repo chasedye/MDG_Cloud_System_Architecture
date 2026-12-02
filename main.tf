@@ -217,10 +217,20 @@ resource "aws_security_group" "rdssecuritygroup" {
 #################################################
 #   RDS
 
-# Set to true to set tables 
+resource "aws_db_parameter_group" "postgres_ssl" {
+  name = "postgres-enforce-ssl"
+  family = "${var.db_engine}${var.db_version}"
+  description = "Enforce SSL on postgres"
+
+  parameter {
+    name = "rds.force_ssl"
+    value = "1"
+  }
+}
+
 resource "aws_db_instance" "postgres" {
   allocated_storage      = var.db_storage
-  identifier             = var.db_name
+  db_name                = var.db_name
   db_subnet_group_name   = aws_db_subnet_group.rds-subnet-group.id
   engine                 = var.db_engine
   engine_version         = var.db_version
@@ -231,11 +241,17 @@ resource "aws_db_instance" "postgres" {
   multi_az = var.multi-az
   iam_database_authentication_enabled = true
 
+  #Encryption at rest
+  storage_encrypted    = true
+  # Enforce SSL in transit
+  parameter_group_name = aws_db_parameter_group.postgres_ssl.name
+
   backup_retention_period = var.backup-retention-period
   backup_window = var.backup-window
   maintenance_window = var.maintenance-window
   publicly_accessible    = false
   skip_final_snapshot    = true
+
   depends_on = [ 
     aws_security_group.rdssecuritygroup,
     aws_vpc.vpc
@@ -402,8 +418,18 @@ resource "aws_iam_role_policy" "db_connect" {
       Effect   = "Allow"
       Action   = "rds-db:connect"
       Resource = "arn:aws:rds-db:${var.region}:${data.aws_caller_identity.current.account_id}:dbuser:${aws_db_instance.postgres.resource_id}/${var.db_user}"
-    }]
+    },
+    {
+        Effect = "Allow",
+        Action = [
+          "logs:CreateLogGroup",
+          "logs:CreateLogStream",
+          "logs:PutLogEvents"
+        ],
+        Resource = "*"
+      }]
   })
+  depends_on = [ aws_db_instance.postgres ]
 }
 
 # Read-Write DB Lambda Role
@@ -422,6 +448,23 @@ resource "aws_iam_role" "basic-lambda" {
     ]
   })
 }
+
+resource "aws_iam_role_policy" "basic-log-policy" {
+    name = "${var.prefix}-basic-log-policy"
+    role = aws_iam_role.basic-lambda.id
+    policy = jsonencode({
+      Statement = [
+          {
+            Effect = "Allow",
+            Action = [
+            "logs:CreateLogGroup",
+            "logs:CreateLogStream",
+            "logs:PutLogEvents"
+            ],
+            Resource = "*"
+          }]
+      })
+  }
 
 
 
@@ -484,7 +527,7 @@ resource "aws_lambda_function" "login-lambda" {
     variables = {
       DB_HOST = "${aws_db_instance.postgres.endpoint}"
       DB_PORT = 5432
-      DB_NAME = "${aws_db_instance.postgres.db_name}"
+      DB_NAME = "${var.db_name}"
       DB_USER = "${aws_db_instance.postgres.username}"
       LAMBDA_REGION  = "${var.region}" 
       ALLOWED_ORIGINS = join(",", [
@@ -500,6 +543,8 @@ resource "aws_lambda_function" "login-lambda" {
     subnet_ids = [aws_subnet.private[0].id, aws_subnet.private[1].id]
     security_group_ids = [aws_security_group.lambda-security-group.id]
   }
+
+  depends_on = [ aws_db_instance.postgres ]
 }
 
 resource "aws_lambda_function" "sign-up-lambda" {
@@ -511,10 +556,11 @@ resource "aws_lambda_function" "sign-up-lambda" {
   memory_size   = 1024
   timeout       = 30
   environment {
+    
     variables = {
       DB_HOST = "${aws_db_instance.postgres.endpoint}"
       DB_PORT = 5432
-      DB_NAME = "${aws_db_instance.postgres.db_name}"
+      DB_NAME = "${var.db_name}"
       DB_USER = "${aws_db_instance.postgres.username}"
       ALLOWED_ORIGINS = join(",", [
         "https://${var.mdg-domain-name}.com",
@@ -524,12 +570,15 @@ resource "aws_lambda_function" "sign-up-lambda" {
       ALLOWED_METHODS = "POST,OPTIONS"
     }
   }
+  
 
    vpc_config {
     subnet_ids = [aws_subnet.private[0].id, aws_subnet.private[1].id]
     security_group_ids = [aws_security_group.lambda-security-group.id]
   }
+  depends_on = [ aws_db_instance.postgres ]
 }
+
 
 resource "aws_lambda_function" "search-videos-lambda" {
   function_name = "${var.prefix}-search-videos"
@@ -543,7 +592,7 @@ resource "aws_lambda_function" "search-videos-lambda" {
     variables = {
       DB_HOST = "${aws_db_instance.postgres.endpoint}"
       DB_PORT = 5432
-      DB_NAME = "${aws_db_instance.postgres.db_name}"
+      DB_NAME = "${var.db_name}"
       DB_USER = "${aws_db_instance.postgres.username}"
       LAMBDA_REGION  = "${var.region}" 
       ALLOWED_ORIGINS = join(",", [
@@ -558,6 +607,9 @@ resource "aws_lambda_function" "search-videos-lambda" {
     subnet_ids = [aws_subnet.private[0].id, aws_subnet.private[1].id]
     security_group_ids = [aws_security_group.lambda-security-group.id]
   }
+  
+  depends_on = [ aws_db_instance.postgres ]
+  
 }
 
 

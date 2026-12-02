@@ -122,7 +122,7 @@ variable db_instance {
 
 variable db_name { 
     type = string
-    default = "mdg-postgres"
+    default = "mdgPostgres"
 }
 
 variable db_storage {
